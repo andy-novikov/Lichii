@@ -2362,6 +2362,45 @@ TEST_CASE("Dropping an image on split pages leaves the memory between them to be
     CHECK_FALSE(Access::IsAllStale(cache, split));
 }
 
+TEST_CASE("A DMA copy doesn't go to an image whose upload waits for host memory",
+          "[video_core][texture_cache][dma_image_copy]") {
+    const bool waits = GENERATE(false, true);
+    CAPTURE(waits);
+    Fixture f;
+    Cache& cache = *f.cache;
+    f.runtime.allow_cpu_uploads = true;
+    f.runtime.image_copies.emplace();
+    auto info = MakeInfo();
+    info.block = {0, 2, 0};
+    info.native_tiling = false;
+    const auto src = Access::Insert(cache, info, 0x100000, 0x10000);
+    const auto dst = Access::Insert(cache, info, 0x108000, 0x18000);
+    Access::WriteGpu(cache, src, std::vector<u8>(64 * 64 * 4, 0x11));
+    if (waits) {
+        Access::BackOffUploads(cache);
+        Access::Image(cache, dst).guest_size_bytes = 64ULL << 20;
+    }
+
+    const auto operand = [](GPUVAddr address) {
+        Tegra::DMA::ImageOperand op{};
+        op.address = address;
+        op.bytes_per_pixel = 1;
+        op.params.block_size.height.Assign(2);
+        op.params.width = 64 * 4;
+        op.params.height = 64;
+        op.params.depth = 1;
+        return op;
+    };
+    Tegra::DMA::ImageCopy copy{};
+    copy.length_x = 64 * 4;
+    copy.length_y = 64;
+    const bool copied = cache.DmaCopyImage(
+        copy, operand(0x100000), operand(0x108000), [](DAddr, size_t) { return false; },
+        [](DAddr, size_t) {});
+    CHECK(copied == !waits);
+    CHECK(f.runtime.image_copies->empty() == waits);
+}
+
 TEST_CASE("A pooled image whose zeros failed to record keeps its mark if the throw is caught",
           "[video_core][texture_cache][image_pool]") {
     Fixture f;
