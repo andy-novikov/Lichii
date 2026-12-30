@@ -584,6 +584,17 @@ struct TextureCacheTestAccess {
     static void MarkStale(C& cache, DAddr addr, u64 size) {
         cache.stale_pages.Mark(addr, size, [](DAddr, u64) {});
     }
+    /// An image the GPU wrote is dropped without being written back.
+    template <class C>
+    static void DropContents(C& cache, ImageId id) {
+        cache.slot_images[id].flags |= ImageFlagBits::GpuModified;
+        cache.slot_images[id].flags &= ~ImageFlagBits::CpuModified;
+        cache.MarkStale(cache.slot_images[id]);
+    }
+    template <class C>
+    static bool IsAllStale(C& cache, ImageId id) {
+        return cache.IsAllStale(cache.slot_images[id]);
+    }
     template <class C>
     static bool IsStale(const C& cache, DAddr addr, u64 size) {
         return cache.stale_pages.IsAll(addr, size);
@@ -2304,6 +2315,51 @@ TEST_CASE("A pooled image's first refresh gives it zeros where nothing is upload
         CHECK(f.runtime.defined_calls == 0);
         CHECK(f.runtime.transitions == 1);
     }
+}
+
+TEST_CASE("Dropping an image on split pages leaves the memory between them to be uploaded",
+          "[video_core][texture_cache][stale_pages]") {
+    constexpr GPUVAddr Split = 0x300000;
+    constexpr size_t Piece = 0x4000;
+    Tegra::g_nx2_ampere.store(true);
+    SCOPE_EXIT {
+        Tegra::g_nx2_ampere.store(false);
+    };
+    Fixture f;
+    Cache& cache = *f.cache;
+    f.runtime.allow_cpu_uploads = true;
+    f.memory->Map(Split, 0x10000, Piece, Tegra::PTEKind::PITCH, false);
+    f.memory->Map(Split + Piece, 0x18000, Piece, Tegra::PTEKind::PITCH, false);
+    auto info = MakeInfo();
+    info.size = {64, 128, 1};
+    info.block = {0, 2, 0};
+    REQUIRE(VideoCommon::CalculateGuestSizeInBytes(info) == 2 * Piece);
+    bool retry = false;
+    const auto split = Access::FindOrInsert(cache, info, Split, retry);
+    REQUIRE(split);
+    REQUIRE(True(Access::Image(cache, split).flags & VideoCommon::ImageFlagBits::NonContiguous));
+
+    Access::DropContents(cache, split);
+    CHECK(Access::IsStale(cache, 0x10000, Piece));
+    CHECK(Access::IsStale(cache, 0x18000, Piece));
+    CHECK(Access::IsAllStale(cache, split));
+    // RasterizerVulkan::OnCPUWrite brings the cache writes to marked pages only.
+    for (DAddr page = 0; page < Piece; page += 0x1000) {
+        CHECK(cache.page_filter.Any(0x10000 + page, 4));
+        CHECK(cache.page_filter.Any(0x18000 + page, 4));
+    }
+    // What follows the first piece in device memory isn't the image's.
+    for (DAddr page = 0x10000 + Piece; page < 0x18000; page += 0x1000) {
+        CHECK_FALSE(Access::IsStale(cache, page, 0x1000));
+    }
+
+    const auto between = Access::Insert(cache, MakeInfo(), 0x104000, 0x10000 + Piece);
+    CHECK_FALSE(Access::IsAllStale(cache, between));
+
+    // A write to the second piece is enough for the next image there to be uploaded.
+    cache.WriteMemory(0x18000, 4);
+    CHECK(Access::IsStale(cache, 0x10000, Piece));
+    CHECK_FALSE(Access::IsAllStale(cache, split));
 }
 
 TEST_CASE("A pooled image whose zeros failed to record keeps its mark if the throw is caught",

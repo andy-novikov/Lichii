@@ -1654,9 +1654,39 @@ void TextureCache<P>::MarkStale(ImageBase& image) {
     }
     // Tracked from here on so CPU writes reach WriteMemory. Marking before the image's own
     // tracking goes keeps the pages' write protection from switching off and on again.
-    stale_pages.Mark(image.cpu_addr, image.guest_size_bytes, [this](DAddr addr, u64 size) {
-        device_memory.UpdatePagesCachedCount(addr, size, 1);
+    // Only the image's own pages: what follows the first piece of a split image in device memory
+    // can be anything, and an image made there later would not be uploaded.
+    ForEachWrittenRange(image, [this](DAddr begin, DAddr end) {
+        stale_pages.Mark(begin, end - begin, [this](DAddr addr, u64 size) {
+            // Later pieces of a split image aren't marked with the image: RasterizerVulkan::
+            // OnCPUWrite would skip them, and they would stay stale and watched for good.
+            page_filter.Mark(addr, size);
+            device_memory.UpdatePagesCachedCount(addr, size, 1);
+        });
     });
+}
+
+template <class P>
+bool TextureCache<P>::IsAllStale(const ImageBase& image) {
+    if (stale_pages.Count() == 0) {
+        return false;
+    }
+    bool any = false;
+    bool all = true;
+    ForEachWrittenRange(image, [&](DAddr begin, DAddr end) {
+        any = true;
+        all = all && stale_pages.IsAll(begin, end - begin);
+    });
+    return any && all;
+}
+
+template <class P>
+bool TextureCache<P>::MayBeGpuWritten(const ImageBase& image) {
+    bool written = false;
+    ForEachWrittenRange(image, [&](DAddr begin, DAddr end) {
+        written = written || Tegra::Nx2MayBeGpuWritten(begin, end - begin);
+    });
+    return written;
 }
 
 template <class P>
@@ -5325,8 +5355,8 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
     if (Tegra::g_nx2_ampere.load(std::memory_order_relaxed) && image.dirty_layers.empty() &&
         False(image.flags &
               (ImageFlagBits::Sparse | ImageFlagBits::SparseLayers | ImageFlagBits::Unbacked)) &&
-        stale_pages.IsAll(image.cpu_addr, image.guest_size_bytes)) {
-        if (!Tegra::Nx2MayBeGpuWritten(image.cpu_addr, image.guest_size_bytes)) {
+        IsAllStale(image)) {
+        if (!MayBeGpuWritten(image)) {
             const bool upload = WritebackSwitches::UploadStale();
             if (Common::DkbFrameTrace::Enabled()) {
                 static u64 stale_images{};

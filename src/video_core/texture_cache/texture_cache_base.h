@@ -1109,6 +1109,10 @@ private:
     /// pages starts without an upload: the upload would only copy stale bytes the GPU overwrites.
     /// Switch 2 titles only: the buffer cache feeds Nx2MayBeGpuWritten for them alone.
     void MarkStale(ImageBase& image);
+    /// Whether all guest memory of the image is marked stale.
+    [[nodiscard]] bool IsAllStale(const ImageBase& image);
+    /// Whether the buffer cache may have written any guest memory of the image on the GPU.
+    [[nodiscard]] bool MayBeGpuWritten(const ImageBase& image);
     [[nodiscard]] static u64 OverlapDownloadMaxBytes();
     [[nodiscard]] bool AsyncOverlapDownloadsEnabled();
     /// Device byte ranges [begin, end) of a write-back that newer data owns.
