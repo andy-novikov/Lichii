@@ -4683,7 +4683,7 @@ struct AliasedFixture : Fixture {
         u8* const pointer = bytes + (vaddr - 0x10000);
         if (Watched(vaddr)) {
             Common::ScratchBuffer<u32> scratch;
-            device.ApplyOpOnPointer(pointer, scratch, [&](DAddr address) {
+            device.ApplyOpOnWatchedPointer(pointer, sizeof(value), scratch, [&](DAddr address) {
                 cache->WriteMemory(address, sizeof(value));
             });
         }
@@ -4737,6 +4737,36 @@ TEST_CASE("Dropping one device range keeps the CPU pages another one caches watc
     f.cache->WriteMemory(f.Live, f.Size, false);
     f.cache->WriteMemory(f.Tile, f.Size, false);
     CHECK_FALSE(f.Watched(f.Live));
+}
+
+TEST_CASE("A CPU write goes to the counted device addresses of shared memory only",
+          "[buffer_ports][page_watch]") {
+    AliasedFixture f{false};
+    constexpr DAddr third = 0x500000;
+    f.device.Map(third, f.Live, f.Size, f.asid, true);
+    const auto written = [&f](u64 offset) {
+        std::vector<DAddr> addresses;
+        Common::ScratchBuffer<u32> scratch;
+        f.device.ApplyOpOnWatchedPointer(f.guest + offset, 8, scratch,
+                                         [&](DAddr address) { addresses.push_back(address); });
+        std::ranges::sort(addresses);
+        return addresses;
+    };
+    CHECK(written(0x40).empty());
+    f.device.UpdatePagesCachedCount(f.Tile, 0x1000, 1);
+    CHECK(written(0x40) == std::vector<DAddr>{f.Tile + 0x40});
+    CHECK(written(0x1040).empty());
+    f.device.UpdatePagesCachedCount(third, 0x1000, 1);
+    CHECK(written(0xff8) == std::vector<DAddr>{f.Tile + 0xff8, third + 0xff8});
+    f.device.UpdatePagesCachedCount(f.Tile, 0x1000, -1);
+    CHECK(written(0x40) == std::vector<DAddr>{third + 0x40});
+    f.device.UpdatePagesCachedCount(third, 0x1000, -1);
+
+    // Memory with one device address: as before, counted or not.
+    f.device.Unmap(third, f.Size);
+    f.device.Unmap(f.Tile, f.Size);
+    f.tile_mapped = false;
+    CHECK(written(0x40) == std::vector<DAddr>{f.Live + 0x40});
 }
 
 TEST_CASE("A CPU page is watched while any of its device pages is counted",

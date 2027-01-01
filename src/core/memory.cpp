@@ -1812,7 +1812,7 @@ struct Memory::Impl {
             state.write_area.Clear();
             state.write_area_generation = generation;
         }
-        gpu_device_memory->ApplyOpOnPointer(p, state.scratch_buffer, [&](DAddr address) {
+        gpu_device_memory->ApplyOpOnWatchedPointer(p, size, state.scratch_buffer, [&](DAddr address) {
             auto& current_area = state.write_area;
             const PAddr subaddress = address >> LICHII_PAGEBITS;
             auto& slot = current_area.pages[subaddress & (GPUDirtyState::CacheSize - 1)];

@@ -124,6 +124,23 @@ public:
         ApplyOpOnPAddr(address, buffer, operation);
     }
 
+    /// For a write of [p, p + size) in one page. Of memory with several device addresses, only
+    /// those a cache counts: the page is watched as long as one is, and the others' caches asked
+    /// to hear of no write, as on a page nothing watches.
+    template <typename Func>
+    void ApplyOpOnWatchedPointer(const u8* p, size_t size, Common::ScratchBuffer<u32>& buffer,
+                                 Func&& operation) {
+        const PAddr address = GetRawPhysicalAddr<u8>(p);
+        const bool shared = (compressed_device_addr[address >> page_bits].load(
+                                 std::memory_order_acquire) >>
+                             MULTI_FLAG_BITS) != 0;
+        ApplyOpOnPAddr(address, buffer, [&](DAddr device_address) {
+            if (!shared || IsAnyPageCached(device_address, size)) {
+                operation(device_address);
+            }
+        });
+    }
+
     PAddr GetPhysicalRawAddressFromDAddr(DAddr address) const {
         PAddr subbits = PAddr(address & page_mask);
         auto paddr = tracked_entries[(address >> page_bits)].compressed_physical_ptr;
